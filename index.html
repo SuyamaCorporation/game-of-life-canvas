@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ライフゲーム</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  canvas { background:#0b1020; display:block; max-width:100%; height:auto; image-rendering:pixelated; cursor:crosshair; }
+</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+<div class="max-w-6xl mx-auto p-4">
+  <header class="mb-4">
+    <h1 class="text-2xl font-bold">ライフゲーム</h1>
+    <p class="text-sm text-slate-400">Conway の生命ゲーム — 2 次元セル空間の単純なルールで生まれる複雑な自己組織化</p>
+  </header>
+
+  <div class="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
+    <div class="bg-slate-800 rounded p-2">
+      <canvas id="canvas" width="800" height="800" aria-label="Game of Life canvas"></canvas>
+      <div class="flex gap-2 mt-2 flex-wrap items-center">
+        <button id="btnPlay" class="px-3 py-1 bg-emerald-600 rounded hover:bg-emerald-500">再生/停止</button>
+        <button id="btnStep" class="px-3 py-1 bg-slate-600 rounded hover:bg-slate-500">1 ステップ</button>
+        <button id="btnClear" class="px-3 py-1 bg-slate-600 rounded hover:bg-slate-500">クリア</button>
+        <button id="btnRand" class="px-3 py-1 bg-slate-600 rounded hover:bg-slate-500">ランダム</button>
+        <button id="btnPng" class="px-3 py-1 bg-sky-600 rounded hover:bg-sky-500">PNG書出</button>
+        <span class="ml-auto text-xs text-slate-400" id="stat">gen=0 live=0 grid=50x50</span>
+      </div>
+      <div class="text-xs text-slate-500 mt-1">クリックで手動配置（ドラッグも可）。グリッドはトーラス（端は反対側に接続）。</div>
+    </div>
+
+    <aside class="bg-slate-800 rounded p-3 space-y-3 text-sm">
+      <div>
+        <div class="mb-1">グリッドサイズ</div>
+        <div class="flex gap-1">
+          <button data-g="50" class="gbtn px-2 py-1 bg-slate-700 rounded">50×50</button>
+          <button data-g="100" class="gbtn px-2 py-1 bg-slate-700 rounded">100×100</button>
+          <button data-g="200" class="gbtn px-2 py-1 bg-slate-700 rounded">200×200</button>
+        </div>
+      </div>
+      <div>
+        <label class="block">速度: <span id="fpsLbl">10</span> fps</label>
+        <input id="fps" type="range" min="1" max="30" step="1" value="10" class="w-full" />
+      </div>
+      <div>
+        <label class="block">セル色相: <span id="hueLbl">160</span>°</label>
+        <input id="hue" type="range" min="0" max="360" step="5" value="160" class="w-full" />
+      </div>
+      <div class="border-t border-slate-700 pt-2">
+        <div class="mb-1 font-bold">プリセット（公知パターン）</div>
+        <div class="grid grid-cols-2 gap-1" id="presets"></div>
+      </div>
+      <div class="text-xs text-slate-400 border-t border-slate-700 pt-2">
+        <div class="font-bold text-slate-200 mb-1">ルール</div>
+        <div>生存=隣接 2 or 3 / 誕生=隣接 3 / それ以外=死</div>
+        <div class="mt-1">B3/S23（標準 Life）</div>
+      </div>
+    </aside>
+  </div>
+
+  <p class="text-xs text-slate-500 mt-4">ローカル処理のみ・外部送信なし</p>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width, H = canvas.height;
+
+  let N = 50;       // グリッド辺長
+  let cell = W / N; // セルピクセル
+  let grid = new Uint8Array(N * N);
+  let next = new Uint8Array(N * N);
+  let gen = 0;
+  let playing = false;
+  let fps = 10;
+  let hue = 160;
+  let lastTick = 0;
+
+  // プリセット（公知パターン）
+  // 座標は (row, col) 中心からのオフセット
+  const presets = {
+    "Glider": [
+      [0,1],[1,2],[2,0],[2,1],[2,2]
+    ],
+    "Blinker": [
+      [0,0],[0,1],[0,2]
+    ],
+    "Toad": [
+      [0,1],[0,2],[0,3],[1,0],[1,1],[1,2]
+    ],
+    "Beacon": [
+      [0,0],[0,1],[1,0],[1,1],[2,2],[2,3],[3,2],[3,3]
+    ],
+    "Pulsar": [
+      // 13x13 振動子（簡易版）
+      [0,2],[0,3],[0,4],[0,8],[0,9],[0,10],
+      [2,0],[2,5],[2,7],[2,12],
+      [3,0],[3,5],[3,7],[3,12],
+      [4,0],[4,5],[4,7],[4,12],
+      [5,2],[5,3],[5,4],[5,8],[5,9],[5,10],
+      [7,2],[7,3],[7,4],[7,8],[7,9],[7,10],
+      [8,0],[8,5],[8,7],[8,12],
+      [9,0],[9,5],[9,7],[9,12],
+      [10,0],[10,5],[10,7],[10,12],
+      [12,2],[12,3],[12,4],[12,8],[12,9],[12,10]
+    ],
+    "Pentadecathlon": [
+      [0,1],[1,0],[1,2],[2,1],[3,1],[4,1],[5,1],[6,1],[7,0],[7,2],[8,1]
+    ],
+    "Gosper Gun": [
+      // Gosper Glider Gun（公知公開パターン・36x9 程度）
+      [0,24],
+      [1,22],[1,24],
+      [2,12],[2,13],[2,20],[2,21],[2,34],[2,35],
+      [3,11],[3,15],[3,20],[3,21],[3,34],[3,35],
+      [4,0],[4,1],[4,10],[4,16],[4,20],[4,21],
+      [5,0],[5,1],[5,10],[5,14],[5,16],[5,17],[5,22],[5,24],
+      [6,10],[6,16],[6,24],
+      [7,11],[7,15],
+      [8,12],[8,13]
+    ],
+    "R-pentomino": [
+      [0,1],[0,2],[1,0],[1,1],[2,1]
+    ],
+  };
+
+  const presetDiv = document.getElementById("presets");
+  Object.keys(presets).forEach(name => {
+    const b = document.createElement("button");
+    b.className = "text-xs px-2 py-1 bg-slate-700 rounded hover:bg-slate-600";
+    b.textContent = name;
+    b.addEventListener("click", () => loadPreset(name));
+    presetDiv.appendChild(b);
+  });
+
+  function setN(newN) {
+    N = newN;
+    cell = W / N;
+    grid = new Uint8Array(N * N);
+    next = new Uint8Array(N * N);
+    gen = 0;
+    draw();
+    syncStat();
+  }
+
+  function loadPreset(name) {
+    grid.fill(0);
+    const pat = presets[name];
+    // 中央オフセット
+    let maxR = 0, maxC = 0;
+    pat.forEach(([r, c]) => { if (r > maxR) maxR = r; if (c > maxC) maxC = c; });
+    const offR = Math.floor((N - maxR - 1) / 2);
+    const offC = Math.floor((N - maxC - 1) / 2);
+    pat.forEach(([r, c]) => {
+      const rr = ((r + offR) % N + N) % N;
+      const cc = ((c + offC) % N + N) % N;
+      grid[rr * N + cc] = 1;
+    });
+    gen = 0;
+    draw();
+    syncStat();
+  }
+
+  function randomFill(p = 0.3) {
+    for (let i = 0; i < grid.length; i++) grid[i] = Math.random() < p ? 1 : 0;
+    gen = 0;
+    draw();
+    syncStat();
+  }
+
+  function step() {
+    // 8 近傍 + トーラス
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        let n = 0;
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr === 0 && dc === 0) continue;
+            const rr = (r + dr + N) % N;
+            const cc = (c + dc + N) % N;
+            n += grid[rr * N + cc];
+          }
+        }
+        const cur = grid[r * N + c];
+        if (cur) next[r * N + c] = (n === 2 || n === 3) ? 1 : 0;
+        else      next[r * N + c] = (n === 3) ? 1 : 0;
+      }
+    }
+    [grid, next] = [next, grid];
+    gen++;
+  }
+
+  function draw() {
+    ctx.fillStyle = "#0b1020";
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = `hsl(${hue},75%,60%)`;
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        if (grid[r * N + c]) {
+          ctx.fillRect(c * cell, r * cell, cell, cell);
+        }
+      }
+    }
+    // グリッド線（細かすぎる時はスキップ）
+    if (cell >= 8) {
+      ctx.strokeStyle = "rgba(255,255,255,0.06)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = 0; i <= N; i++) {
+        ctx.moveTo(i * cell, 0); ctx.lineTo(i * cell, H);
+        ctx.moveTo(0, i * cell); ctx.lineTo(W, i * cell);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function syncStat() {
+    let live = 0;
+    for (let i = 0; i < grid.length; i++) live += grid[i];
+    document.getElementById("stat").textContent = `gen=${gen} live=${live} grid=${N}x${N}`;
+  }
+
+  // インタラクション
+  let dragging = false;
+  let dragVal = 1;
+  canvas.addEventListener("pointerdown", (e) => {
+    dragging = true;
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (W / rect.width);
+    const y = (e.clientY - rect.top) * (H / rect.height);
+    const c = Math.floor(x / cell), r = Math.floor(y / cell);
+    if (r >= 0 && r < N && c >= 0 && c < N) {
+      dragVal = grid[r * N + c] ? 0 : 1;
+      grid[r * N + c] = dragVal;
+      draw();
+      syncStat();
+    }
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (W / rect.width);
+    const y = (e.clientY - rect.top) * (H / rect.height);
+    const c = Math.floor(x / cell), r = Math.floor(y / cell);
+    if (r >= 0 && r < N && c >= 0 && c < N) {
+      grid[r * N + c] = dragVal;
+      draw();
+      syncStat();
+    }
+  });
+  window.addEventListener("pointerup", () => { dragging = false; });
+
+  // コントロール
+  document.getElementById("btnPlay").addEventListener("click", () => {
+    playing = !playing;
+  });
+  document.getElementById("btnStep").addEventListener("click", () => {
+    step(); draw(); syncStat();
+  });
+  document.getElementById("btnClear").addEventListener("click", () => {
+    grid.fill(0); gen = 0; draw(); syncStat();
+  });
+  document.getElementById("btnRand").addEventListener("click", () => randomFill(0.3));
+  document.getElementById("btnPng").addEventListener("click", () => {
+    const a = document.createElement("a");
+    a.href = canvas.toDataURL("image/png");
+    a.download = `life_${N}x${N}_gen${gen}.png`;
+    a.click();
+  });
+  document.getElementById("fps").addEventListener("input", (e) => {
+    fps = parseInt(e.target.value);
+    document.getElementById("fpsLbl").textContent = fps;
+  });
+  document.getElementById("hue").addEventListener("input", (e) => {
+    hue = parseInt(e.target.value);
+    document.getElementById("hueLbl").textContent = hue;
+    draw();
+  });
+  document.querySelectorAll(".gbtn").forEach(b => {
+    b.addEventListener("click", () => setN(parseInt(b.dataset.g)));
+  });
+
+  // ループ
+  function loop(t) {
+    if (playing) {
+      const interval = 1000 / fps;
+      if (t - lastTick >= interval) {
+        step();
+        draw();
+        syncStat();
+        lastTick = t;
+      }
+    }
+    requestAnimationFrame(loop);
+  }
+
+  // 初期化
+  loadPreset("Glider");
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
